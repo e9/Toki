@@ -193,7 +193,10 @@ Analysis Solver::run(const Board& pos, Side first, std::span<const Board> prefix
 // can be found regardless of the total length. Once a suffix fits, solve
 // it exactly, with the normal material tiebreak and interposition rules.
 void Solver::Impl::limited_line(Board b, Side turn, int limit, Cursor cursor, Analysis& result,
-                                std::vector<int> upper) {
+                                std::vector<int> upper, int recheck_depth) {
+    const Board root_board = b;
+    const Side root_turn = turn;
+    const Cursor root_cursor = cursor;
     const int cap = score(limit);
     struct Reset { bool& flag; ~Reset() { flag = false; } } reset{direct_window};
     direct_window = true;
@@ -316,6 +319,82 @@ void Solver::Impl::limited_line(Board b, Side turn, int limit, Cursor cursor, An
         // Keep their search in the window even after a backward pass.
         direct_window = true;
         optimize_variations(b,turn,limit,result);
+    }
+
+    // In limited (pseudo-optimal) mode, a sloppy raw proof can make the
+    // initial cursor pick a weaker defence (e.g. a shorter/surplus drop)
+    // whose shortened suffix is much shorter than a sibling defence in the
+    // same proof DAG. Re-check sibling defences bottom-up under a tight
+    // node budget using the same window limit.
+    if (recheck_depth > 0 && result.limited && root_cursor.proof && root_cursor.id) {
+        const auto start_nodes = budget.stats.nodes;
+        constexpr std::uint64_t TotalBudget = 8'000'000;
+        constexpr std::uint64_t CandidateBudget = 1'500'000;
+        for (int pass = 0; pass < 2; ++pass) {
+            bool improved = false;
+            std::vector<Board> boards;
+            std::vector<Side> turns;
+            std::vector<int> node_ids;
+            Board cur = root_board;
+            Side cur_turn = root_turn;
+            int cur_id = root_cursor.id;
+            for (Move mv : result.line.pv) {
+                boards.push_back(cur);
+                turns.push_back(cur_turn);
+                node_ids.push_back(cur_id);
+                if (cur_id) cur_id = root_cursor.child(cur_id, mv);
+                cur.play(cur_turn, mv);
+                cur_turn = other(cur_turn);
+            }
+            for (int i = int(result.line.pv.size()) - 1; i >= 0; --i) {
+                if (budget.stats.nodes - start_nodes >= TotalBudget) break;
+                if (turns[i] != Defend || !node_ids[i]) continue;
+                int cur_rem = result.line.length - i;
+                // Replies inside the exact tail are already optimal.
+                if (cur_rem <= limit) continue;
+                int cur_score = score(cur_rem, result.line.surplus);
+                Move chosen = result.line.pv[i];
+                MoveList replies;
+                window_moves(boards[i], Defend, replies);
+                if (replies.size <= 1) continue;
+
+                // Prioritize same-square different-piece drops (e.g. R* vs L*),
+                // king flights, and captures.
+                std::vector<Move> cands;
+                for (Move m : replies) {
+                    if (m == chosen || m.interposes()) continue;
+                    if (m.is_drop() && chosen.is_drop() && m.to() != chosen.to()) continue;
+                    if (root_cursor.child(node_ids[i], m)) cands.push_back(m);
+                }
+                for (Move m : cands) {
+                    if (budget.stats.nodes - start_nodes >= TotalBudget) break;
+                    int c = root_cursor.child(node_ids[i], m);
+                    if (!c) continue;
+                    Board after = boards[i];
+                    after.play(Defend, m);
+                    if (can(after, Attack, cap - 2, 0) || futile(boards[i], m, cap)) continue;
+                    Analysis sub;
+                    Cursor sub_cursor{root_cursor.proof, c};
+                    bool ok = try_nodes(CandidateBudget, [&] {
+                        limited_line(after, Attack, limit, sub_cursor, sub, {}, recheck_depth - 1);
+                    });
+                    if (!ok || sub.line.pv.empty()) continue;
+                    int cand_len = int(sub.line.pv.size()) + 1;
+                    int cand_score = score(cand_len, sub.line.surplus);
+                    if (cand_score > cur_score) {
+                        result.line.pv.resize(i);
+                        result.line.pv.push_back(m);
+                        result.line.pv.insert(result.line.pv.end(), sub.line.pv.begin(), sub.line.pv.end());
+                        result.line.length = int(result.line.pv.size());
+                        result.line.surplus = sub.line.surplus;
+                        cur_score = cand_score;
+                        chosen = m;
+                        improved = true;
+                    }
+                }
+            }
+            if (!improved) break;
+        }
     }
 }
 }  // namespace tsume

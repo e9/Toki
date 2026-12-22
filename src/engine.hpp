@@ -1264,7 +1264,8 @@ struct Solver::Impl {
     bool find_line(Board, std::vector<Move>, const VerifyOptions&, Verification&, Alternative*, int fixed = 0);
 
     void assess(const Board&, Side, const Options&, Analysis&);
-    void limited_line(Board, Side, int limit, Cursor, Analysis&, std::vector<int> upper = {});
+    void limited_line(Board, Side, int limit, Cursor, Analysis&, std::vector<int> upper = {},
+                      int recheck_depth = 2);
     struct Shortcuts;
     void optimize_variations(const Board&, Side, int limit, Analysis&);
     int refine_path(Board, Side, Result, std::vector<int>, int, int, std::vector<Move>*,
