@@ -1822,6 +1822,12 @@ Move Solver::Impl::principal(Board& b, Side turn, int exact, int ply, std::uint1
     if (list.size==1) return list.moves[0];
     prefer_move(list,prefer ? prefer : hint(b,turn),turn == Defend);
     if (turn == Defend && rules != Rules::Legal) order_blocks(list,b);
+    if (turn == Defend) {
+        const Bits checkers = b.checkers(Defend);
+        std::stable_partition(list.begin(), list.end(), [checkers](Move m) {
+            return m.capture && (checkers & bit(m.to()));
+        });
+    }
     if (turn == Attack) {
         for (Move m : list) {
             b.play(turn,m);
@@ -1859,7 +1865,9 @@ void Solver::Impl::exact_line(Board b, Side turn, int value, Result& result,
     assert(verified.size()<=std::size_t(length(value)));
     std::vector<Move> line;
     for (int v = value; v > 0; v -= 2) {
-        Move m = line.size()<verified.size() ? verified[line.size()] : principal(b,turn,v,0);
+        Move m = (turn == Attack && line.size()<verified.size())
+                     ? verified[line.size()]
+                     : principal(b,turn,v,0);
         line.push_back(m);
         b.play(turn,m);
         turn = other(turn);
